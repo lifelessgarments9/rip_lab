@@ -19,15 +19,18 @@ public class ProductService {
     private final ProductRepository productRepository;
     private final InventoryRepository inventoryRepository;
     private final InventoryService inventoryService;
+    private final OrderService orderService;
 
     public ProductService(
             ProductRepository productRepository,
             InventoryRepository inventoryRepository,
-            InventoryService inventoryService
+            InventoryService inventoryService,
+            OrderService orderService
     ) {
         this.productRepository = productRepository;
         this.inventoryRepository = inventoryRepository;
         this.inventoryService = inventoryService;
+        this.orderService = orderService;
     }
 
     public ProductResponse createProduct(CreateProductRequest request) {
@@ -54,25 +57,32 @@ public class ProductService {
     }
 
     public ProductResponse updateProduct(Long id, UpdateProductRequest request) {
-        findProduct(id);
-        GroceryProduct updated = new GroceryProduct(
-                id,
-                request.name().trim(),
-                request.description(),
-                request.category().trim(),
-                request.unit().trim(),
-                request.price()
-        );
-        return toResponse(productRepository.save(updated));
+        synchronized (inventoryService) {
+            findProduct(id);
+            GroceryProduct updated = new GroceryProduct(
+                    id,
+                    request.name().trim(),
+                    request.description(),
+                    request.category().trim(),
+                    request.unit().trim(),
+                    request.price()
+            );
+            return toResponse(productRepository.save(updated));
+        }
     }
 
     public void deleteProduct(Long id) {
-        findProduct(id);
-        if (inventoryService.getAvailableQuantity(id).compareTo(BigDecimal.ZERO) > 0) {
-            throw new BusinessConflictException("Cannot delete a product that has stock in inventory");
+        synchronized (inventoryService) {
+            findProduct(id);
+            if (inventoryService.getAvailableQuantity(id).compareTo(BigDecimal.ZERO) > 0) {
+                throw new BusinessConflictException("Cannot delete a product that has stock in inventory");
+            }
+            if (orderService.hasOutstandingStock(id)) {
+                throw new BusinessConflictException("Cannot delete a product in an order that can still be cancelled");
+            }
+            inventoryRepository.deleteByProductId(id);
+            productRepository.deleteById(id);
         }
-        inventoryRepository.deleteByProductId(id);
-        productRepository.deleteById(id);
     }
 
     private GroceryProduct findProduct(Long id) {
