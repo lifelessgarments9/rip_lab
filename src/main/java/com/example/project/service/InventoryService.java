@@ -11,6 +11,7 @@ import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 
 @Service
@@ -24,14 +25,14 @@ public class InventoryService {
         this.productRepository = productRepository;
     }
 
-    public List<InventoryResponse> getInventory(Long productId) {
+    public synchronized List<InventoryResponse> getInventory(Long productId) {
         ensureProductExists(productId);
         return inventoryRepository.findByProductId(productId).stream()
                 .map(this::toResponse)
                 .toList();
     }
 
-    public List<InventoryResponse> getAllInventory() {
+    public synchronized List<InventoryResponse> getAllInventory() {
         return inventoryRepository.findAll().stream()
                 .map(this::toResponse)
                 .toList();
@@ -87,6 +88,10 @@ public class InventoryService {
     }
 
     public synchronized void deductStock(Long productId, BigDecimal quantity) {
+        allocateStock(productId, quantity);
+    }
+
+    synchronized List<StockAllocation> allocateStock(Long productId, BigDecimal quantity) {
         ensurePositiveQuantity(quantity);
         ensureProductExists(productId);
         List<InventoryItem> items = inventoryRepository.findByProductId(productId);
@@ -97,6 +102,7 @@ public class InventoryService {
             throw new BusinessConflictException("Insufficient stock for product " + productId);
         }
 
+        List<StockAllocation> allocations = new ArrayList<>();
         BigDecimal remaining = quantity;
         for (InventoryItem item : items) {
             BigDecimal deducted = item.quantity().min(remaining);
@@ -108,11 +114,19 @@ public class InventoryService {
                         item.quantity().subtract(deducted),
                         LocalDateTime.now()
                 ));
+                allocations.add(new StockAllocation(productId, item.warehouse(), deducted));
                 remaining = remaining.subtract(deducted);
             }
             if (remaining.signum() == 0) {
                 break;
             }
+        }
+        return allocations;
+    }
+
+    synchronized void restoreAllocations(List<StockAllocation> allocations) {
+        for (StockAllocation allocation : allocations) {
+            addStock(allocation.productId(), new StockChangeRequest(allocation.warehouse(), allocation.quantity()));
         }
     }
 
@@ -145,5 +159,8 @@ public class InventoryService {
                 item.quantity(),
                 item.updatedAt()
         );
+    }
+
+    record StockAllocation(Long productId, String warehouse, BigDecimal quantity) {
     }
 }
